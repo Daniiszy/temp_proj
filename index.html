@@ -7,16 +7,22 @@
 	<style>
 		:root{--bg:#0b1020;--fg:#9be7ff;--accent:#63ffd5}
 		html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial}
+		/* main canvases */
 		canvas{display:block;width:100%;height:100vh}
-		.ui{position:fixed;left:12px;top:12px;background:rgba(0,0,0,0.25);backdrop-filter:blur(6px);padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.03);color:#dff;max-width:320px}
+		/* fractal canvas (behind particles) */
+		canvas#f{position:fixed;left:0;top:0;width:100%;height:100vh;z-index:0;pointer-events:none;mix-blend-mode:screen;opacity:0.9}
+		/* particle canvas above fractal */
+		canvas#c{position:relative;z-index:1}
+		.ui{position:fixed;left:12px;top:12px;background:rgba(0,0,0,0.25);backdrop-filter:blur(6px);padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.03);color:#dff;max-width:360px;z-index:3}
 		.ui h1{font-size:14px;margin:0 0 6px}
 		.ui p{margin:4px 0;font-size:12px;line-height:1.2;opacity:0.9}
-		.ui .controls{display:flex;gap:8px;margin-top:8px}
+		.ui .controls{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
 		.btn{background:linear-gradient(180deg,#ffffff05,#0000);border:1px solid rgba(255,255,255,0.06);padding:6px 8px;border-radius:6px;color:var(--fg);cursor:pointer;font-size:12px}
-		.credit{position:fixed;right:12px;bottom:12px;font-size:12px;color:#9bd;opacity:0.8}
+		.credit{position:fixed;right:12px;bottom:12px;font-size:12px;color:#9bd;opacity:0.8;z-index:3}
 	</style>
 </head>
 <body>
+	<canvas id="f"></canvas>
 	<canvas id="c"></canvas>
 
 	<div class="ui">
@@ -26,6 +32,8 @@
 			<button id="btn-clear" class="btn">Limpar</button>
 			<button id="btn-rainbow" class="btn">Paleta</button>
 			<button id="btn-more" class="btn">+ Partículas</button>
+			<button id="btn-fractal" class="btn">Fractal</button>
+			<button id="btn-fractal-type" class="btn">Tipo</button>
 		</div>
 	</div>
 
@@ -39,27 +47,41 @@
 
 		window.addEventListener('resize', () => { W = canvas.width = innerWidth; H = canvas.height = innerHeight; });
 
-		// Partícula
+		// Partícula com vida (fade-out)
 		class P {
-			constructor(x,y,dx,dy,r,c){
+			constructor(x,y,dx,dy,r,c,lifeMs){
 				this.x = x; this.y = y; this.dx = dx; this.dy = dy; this.r = r; this.c = c;
+				this.life = lifeMs || 6000; // ms
+				this.age = 0; // ms
 			}
-			update(){
-				this.x += this.dx; this.y += this.dy;
+			update(dt){
+				this.age += dt;
+				this.x += this.dx * (dt/16);
+				this.y += this.dy * (dt/16);
 				if(this.x < -50) this.x = W + 50;
 				if(this.x > W + 50) this.x = -50;
 				if(this.y < -50) this.y = H + 50;
 				if(this.y > H + 50) this.y = -50;
 			}
 			draw(){
-				ctx.beginPath(); ctx.fillStyle = this.c; ctx.globalAlpha = 0.95; ctx.arc(this.x,this.y,this.r,0,Math.PI*2); ctx.fill();
+				// smooth fade: ease-out curve
+				const t = Math.max(0, Math.min(1, this.age / this.life));
+				const alpha = Math.pow(1 - t, 1.4);
+				ctx.beginPath(); ctx.fillStyle = this.c; ctx.globalAlpha = alpha; ctx.arc(this.x,this.y,this.r * (0.6 + 0.4*(1 - t)),0,Math.PI*2); ctx.fill();
 			}
 		}
 
 		const parts = [];
 		let paletteMode = 0;
 		function rand(min, max){ return Math.random()*(max-min)+min }
-		function makeParticles(n){ for(let i=0;i<n;i++){ parts.push(new P(rand(0,W),rand(0,H),rand(-0.6,0.6),rand(-0.6,0.6),rand(1,3),colorFor(i))); }}
+		function makeParticles(n, atX, atY){
+			for(let i=0;i<n;i++){
+				const x = (typeof atX === 'number') ? atX + rand(-6,6) : rand(0,W);
+				const y = (typeof atY === 'number') ? atY + rand(-6,6) : rand(0,H);
+				const life = Math.round(rand(2600, 10000));
+				parts.push(new P(x,y,rand(-0.6,0.6),rand(-0.6,0.6),rand(1,3),colorFor(parts.length), life));
+			}
+		}
 
 		function colorFor(i){
 			if(paletteMode===0) return `hsl(${(i*47)%360} 95% 65%)`;
@@ -67,7 +89,26 @@
 			return `rgba(${100+Math.floor(Math.random()*155)},${80+Math.floor(Math.random()*155)},${180+Math.floor(Math.random()*75)},0.85)`;
 		}
 
-		makeParticles(140);
+			// seed a small amount and enable automatic spawning with gentle growth
+			makeParticles(32);
+
+			// Automatic spawning: intentionally slow and smooth ramp-up
+			let spawnPerTick = 0.8;            // initial particles per auto tick (fraction allowed)
+			const spawnIncrement = 0.015;     // very slow increase per tick
+			const spawnTickMs = 1200;         // slower auto-spawn interval (ms)
+			const spawnPerTickMax = 30;       // per-tick cap
+			const totalParticlesCap = 1500;   // slightly lower cap to stay smooth
+
+			const autoSpawner = setInterval(() => {
+				const n = Math.max(0, Math.round(spawnPerTick));
+				if(n>0) makeParticles(n);
+				// gently increase spawn rate
+				spawnPerTick = Math.min(spawnPerTick + spawnIncrement, spawnPerTickMax);
+				// if we approach global cap, reduce growth and slow spawns
+				if (parts.length > totalParticlesCap * 0.85) {
+					spawnPerTick = Math.max(0.2, spawnPerTick * 0.7);
+				}
+			}, spawnTickMs);
 
 		const mouse = {x:W/2,y:H/2,down:false}
 		addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
@@ -83,6 +124,11 @@
 			ctx.fillRect(0,0,W,H);
 
 			// interaction: particles near mouse are repulsed/attracted
+			// compute dt for smooth age-based fading
+			const now = performance.now();
+			let dt = now - (step._lastTs || now);
+			if(dt > 200) dt = 16; // clamp large gaps
+			step._lastTs = now;
 			for(let i=0;i<parts.length;i++){
 				const p = parts[i];
 				// simple mouse force
@@ -95,7 +141,7 @@
 				}
 				// damp
 				p.dx *= 0.985; p.dy *= 0.985;
-				p.update();
+				p.update(dt);
 			}
 
 			// draw lines between nearby particles
@@ -114,12 +160,15 @@
 				}
 			}
 
-			// draw particles on top
+			// draw particles on top (each particle handles its own alpha)
 			ctx.globalAlpha = 1;
 			for(const p of parts) p.draw();
 
-			// keep count small-ish
-			if(parts.length > 800) parts.splice(0, parts.length - 700);
+			// remove dead particles smoothly
+			for(let i = parts.length - 1; i >= 0; i--){ if(parts[i].age >= parts[i].life) parts.splice(i,1); }
+
+			// keep count within a safe cap
+			if(parts.length > totalParticlesCap) parts.splice(0, parts.length - totalParticlesCap);
 
 			requestAnimationFrame(step);
 		}
@@ -134,6 +183,13 @@
 		// small accessibility: pause animation on blur
 		let running = true;
 		addEventListener('visibilitychange', ()=>{ if(document.hidden){ running=false } else { running=true; requestAnimationFrame(step) }});
+
+		// Trigger a central explosion on page load
+		window.addEventListener('load', () => {
+			const centerX = W / 2;
+			const centerY = H / 2;
+			addParticlesAt(centerX, centerY, 50); // Simulate a click with 50 particles
+		});
 	</script>
 </body>
 </html>
